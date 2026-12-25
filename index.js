@@ -386,6 +386,46 @@ app.get("/", (req, res) => {
   });
 });
 
+// ================================
+// CLIENT STARTUP CHECKS
+// The launcher/client calls these before /user/login. Without them the
+// catch-all returned {} and the client stayed forever on the loading screen.
+// ================================
+app.get("/api/maintenance", (req, res) => {
+  res.set("Cache-Control", "no-store");
+  res.status(200).json({
+    maintenance: String(process.env.MAINTENANCE_MODE || "false").trim().toLowerCase() === "true",
+    message: process.env.MAINTENANCE_MESSAGE || "Servers are under maintenance."
+  });
+});
+
+app.get("/api/update-required", (req, res) => {
+  const normalize = value => String(value || "").trim().replace(/^v/i, "");
+  const clientVersion = normalize(req.query.version);
+  const requiredVersion = normalize(process.env.REQUIRED_VERSION);
+  res.set("Cache-Control", "no-store");
+  res.status(200).json({
+    updateRequired: Boolean(requiredVersion && clientVersion && clientVersion !== requiredVersion),
+    clientVersion,
+    requiredVersion,
+    message: process.env.UPDATE_REQUIRED_MESSAGE || "A new version is required."
+  });
+});
+
+app.post("/auth", (req, res) => {
+  try {
+    const { hash, deviceId, country } = req.body || {};
+    console.log(`[Auth] DeviceId=${deviceId}, Country=${country}`);
+    if (!hash || !deviceId) {
+      return res.status(400).json({ authorized: false, error: "Missing authentication data" });
+    }
+    return res.status(200).json({ authorized: true });
+  } catch (err) {
+    console.error("[Auth] error:", err);
+    return res.status(500).json({ authorized: false, error: "Internal server error" });
+  }
+});
+
 app.get("/health", async (req, res) => {
   let mongo = false;
   try {

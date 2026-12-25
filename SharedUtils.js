@@ -172,9 +172,10 @@ function normalizeBattlePassRotation(payload) {
 }
 
 function buildPayload() {
-  const salt = process.env.LeagueSalt;
-  if (!salt) {
-    throw new Error("LeagueSalt não definida no .env");
+  // LeagueSalt is used by login/Photon JWT signing, not by the shared config itself.
+  // Do not block /user/config and /shared when it is empty in env.
+  if (!process.env.LeagueSalt) {
+    console.warn("[BOOT] LeagueSalt non definita: shared config caricata comunque");
   }
 
   // Clona una sola volta — shared.json è ~7MB

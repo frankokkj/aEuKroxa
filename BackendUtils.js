@@ -5,9 +5,17 @@ const jwt = require('jsonwebtoken');
 const Console = require("./ConsoleUtils");
 const dotenv = require('dotenv');
 dotenv.config();
-const { MONGO_URI, DB_NAME, MONGO_CLIENT_OPTIONS, maskMongoUri } = require("./mongoConfig");
+const { MONGO_URI, DB_NAME, USERS_COLLECTION, MONGO_CLIENT_OPTIONS, maskMongoUri } = require("./mongoConfig");
 const CryptoUtils = require("./CryptoUtils");
 const CountryFinder = require("./CountryFinder");
+
+// LeagueSalt is used for server-side JWT signing/verification and legacy hashes.
+// If Railway/.env leaves it empty, jwt.sign() throws during login and Photon auth,
+// so fall back to Salt / a fixed non-empty secret instead of breaking the whole login flow.
+if (!process.env.LeagueSalt || !String(process.env.LeagueSalt).trim()) {
+  process.env.LeagueSalt = process.env.Salt || "uLRYVTQiYfokTij2sHLrIQYYv4y6zaoM";
+  console.warn("[BOOT] LeagueSalt mancante/vuota: uso fallback per JWT e hash");
+}
 
 const { generateAuthPayload } = require("./SharedUtils");
 const SharedData = require("./shared.json");
@@ -187,8 +195,7 @@ const BackendUtils = {
 class Database {
   constructor() {
     this.mongoUri = MONGO_URI;
-    this.dbName = "StumbleRoxa";
-    this.dbName = "StumbleRoxa";
+    this.dbName = DB_NAME || "StumbleRoxa";
     this.client = null;
     this.db = null;
     this.ready = false;
@@ -205,7 +212,9 @@ class Database {
   Animations: null,
   Emotes: null,
   Footsteps: null,
-  Parties: null
+  Parties: null,
+  Tournaments: null,
+  TournamentParticipants: null
 };
   }
 
@@ -275,7 +284,7 @@ class Database {
     this.client = new MongoClient(this.mongoUri, MONGO_CLIENT_OPTIONS);
     await this.client.connect();
     this.db = this.client.db(this.dbName);
-    this.collections.Users = this.db.collection("UsersTest");
+    this.collections.Users = this.db.collection(USERS_COLLECTION || "Users");
     this.collections.Analytics = this.db.collection("Analytics");
     this.collections.News = this.db.collection("News");
     this.collections.Events = this.db.collection("Events");
@@ -287,6 +296,8 @@ class Database {
     this.collections.Emotes = this.db.collection("Emotes");
     this.collections.Footsteps = this.db.collection("Footsteps");
     this.collections.Parties = this.db.collection("Parties");
+    this.collections.Tournaments = this.db.collection("Tournaments");
+    this.collections.TournamentParticipants = this.db.collection("TournamentParticipants");
     this.ready = true;
 
     try {
