@@ -187,11 +187,8 @@ const BackendUtils = {
 class Database {
   constructor() {
     this.mongoUri = MONGO_URI;
-<<<<<<< HEAD
     this.dbName = "StumbleRoxa";
-=======
-    this.dbName = "StumblePride";
->>>>>>> d0098ff5671020ec85f66427c7de6cce413a52a3
+    this.dbName = "StumbleRoxa";
     this.client = null;
     this.db = null;
     this.ready = false;
