@@ -486,7 +486,7 @@ async function setBan(req, res, banned) {
         { stumbleId: user.stumbleId },
         banned
           ? { $set: { isBanned: true, banReason: reason, bannedAtUtc } }
-          : { $set: { isBanned: false }, $unset: { banReason: "", bannedAtUtc: "" } }
+          : { $set: { isBanned: false, banReason: "", bannedAtUtc: null } }
       );
     }
     return res.json({ ok: true, banned, devices: ids.length });
