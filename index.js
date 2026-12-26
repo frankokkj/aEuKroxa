@@ -471,11 +471,16 @@ async function setBan(req, res, banned) {
     if (!bans || !users) return res.status(503).json({ message: "Database offline" });
 
     const reason = String(req.body?.reason || "").trim() || "Banned";
-    const bannedAtUtc = new Date().toISOString();
+    const rawDate = req.body?.bannedAtUtc ?? req.body?.bannedAt ?? req.body?.date ?? "";
+    const parsedDate = rawDate == null || String(rawDate).trim() === "" ? null : new Date(rawDate);
+    if (banned && parsedDate && Number.isNaN(parsedDate.getTime())) {
+      return res.status(400).json({ message: "Invalid ban date" });
+    }
+    const bannedAtUtc = banned && parsedDate ? parsedDate.toISOString() : null;
 
     if (banned) {
       for (const id of ids) {
-        const written = await banByDeviceId(id, reason);
+        const written = await banByDeviceId(id, reason, bannedAtUtc);
         if (!written) return res.status(503).json({ message: "Ban write failed" });
       }
     } else {
@@ -638,7 +643,7 @@ async function getBanByDeviceId(deviceid) {
   }
 }
 
-async function banByDeviceId(deviceid, reason) {
+async function banByDeviceId(deviceid, reason, bannedAtUtc = null) {
   try {
     const col = await bansCol();
     if (!col) {
@@ -652,7 +657,7 @@ async function banByDeviceId(deviceid, reason) {
           deviceid,
           isBanned: true,
           banReason: reason || "cheat_detected",
-          bannedAtUtc: new Date().toISOString()
+          bannedAtUtc: bannedAtUtc || null
         }
       },
       { upsert: true }
@@ -1268,10 +1273,16 @@ app.post("/user/cheat", async (req, res) => {
     const reason = (req.body?.reason || "").toString().trim() || "cheat_detected";
     const deviceid = (req.body?.deviceid || req.body?.deviceId || "").toString().trim();
     if (!deviceid) return res.status(400).json({ ok: false, error: "missing_deviceid" });
+    const rawDate = req.body?.bannedAtUtc ?? req.body?.bannedAt ?? req.body?.date ?? "";
+    const parsedDate = rawDate == null || String(rawDate).trim() === "" ? null : new Date(rawDate);
+    if (parsedDate && Number.isNaN(parsedDate.getTime())) {
+      return res.status(400).json({ ok: false, error: "invalid_ban_date" });
+    }
+    const bannedAtUtc = parsedDate ? parsedDate.toISOString() : null;
 
     const u0 = await getUserForLogByDeviceId(deviceid);
 
-    await banByDeviceId(deviceid, reason);
+    await banByDeviceId(deviceid, reason, bannedAtUtc);
 
     const col = await usersCol();
     if (col) {
@@ -1281,7 +1292,7 @@ app.post("/user/cheat", async (req, res) => {
           $set: {
             isBanned: true,
             banReason: reason,
-            bannedAtUtc: new Date().toISOString()
+            bannedAtUtc: bannedAtUtc || null
           }
         }
       );
