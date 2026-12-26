@@ -320,6 +320,7 @@ class Database {
 
     try {
       const users = this.collections.Users;
+      await users.updateMany({ nameSecurity: { $exists: false } }, { $set: { nameSecurity: true } });
       await users.updateMany({ isBanned: { $exists: false } }, { $set: { isBanned: false } });
       await users.updateMany({ banReason: { $exists: false } }, { $set: { banReason: "" } });
       await users.updateMany({ bannedAtUtc: { $exists: false } }, { $set: { bannedAtUtc: null } });
@@ -652,7 +653,15 @@ function stripTrailingColorWhite(name) {
 
 /** Strip TMP / rich-text tags like <wave:…>, <color=…>, <#RRGGBB>, <sup>. */
 function stripRichTags(text) {
-  return String(text || "").replace(/<[^>]*>/g, "");
+  return unwrapEffectTags(text).replace(/<[^>]*>/g, "");
+}
+
+/** <glitch=name> and <gradient=...=name> keep the name inside the tag. */
+function unwrapEffectTags(text) {
+  return String(text || "")
+    .replace(/<glitch=([^<>]+)>/gi, "$1")
+    .replace(/<gradient=#?[0-9a-f]{6}=#?[0-9a-f]{6}=([^<>]*?)=[0-9]*\.?[0-9]+>/gi, "$1")
+    .replace(/<gradient=[^=<>]+=([^<>]*)>/gi, "$1");
 }
 
 /**
@@ -663,7 +672,7 @@ function stripRichTags(text) {
  * kikeXX → kikeXX
  */
 function getBaseUsername(username) {
-  const raw = stripTrailingColorWhite(username);
+  const raw = unwrapEffectTags(stripTrailingColorWhite(username));
   if (!raw) return "";
 
   // Name + styled suffix/badge: "prox <wave:…>[W]</wave>" or "kike<color=…>"
@@ -1098,6 +1107,7 @@ class UserModel {
       crowns: 0,
       EventsWon: 0,
       hiddenRating: 0,
+      nameSecurity: true,
       isBanned: false,
       banReason: "",
       bannedAtUtc: null,
@@ -1970,54 +1980,71 @@ class UserController {
 
 static async updateUsername(req, res) {
   try {
-    const { Username } = req.body;
     const { user } = req;
-
     if (!user) return res.status(401).json({ message: "unauthorized" });
 
-    const rawInput = (Username || "").toString();
-    if (!rawInput || rawInput.trim().length === 0) {
-      return res.status(409).json({ message: "nome non disponibile" });
+    // Without this, a name could look saved while it only exists in memory
+    if (!database.ready || !database.collections.Users) {
+      return res.status(503).json({ message: "database offline, try again" });
     }
 
-    let newNameRaw = rawInput.trim().replace(/\s{2,}/g, " ");
+    let body = req.body || {};
+    if (typeof body === "string") {
+      try { body = JSON.parse(body); } catch { body = { Username: body }; }
+    }
+    const newName = String(body.Username ?? body.username ?? body.newUsername ?? body.name ?? "")
+      .trim()
+      .replace(/\s{2,}/g, " ");
 
-    if (newNameRaw.length < 3 || newNameRaw.length > 12) {
-      return res.status(401).json({ message: "so pode ter de 3 a 12 carater" });
+    // On for everyone. Only turned off by setting nameSecurity: false in MongoDB.
+    const secure = String(user.nameSecurity) !== "false";
+    const visible = getBaseUsername(newName);
+
+    if (!visible) return res.status(400).json({ message: "name cannot be empty" });
+
+    if (secure) {
+      if (newName.length < 3 || newName.length > 12) {
+        return res.status(400).json({ message: "name must be 3 to 12 characters" });
+      }
+      if (!/^@?[\p{L}\p{N}_ ]+$/u.test(newName)) {
+        return res.status(403).json({ message: "invalid characters" });
+      }
+      const check = newName.toLowerCase().replace(/^@/, "");
+      if (["admin", "moderator", "nigger", "allah", "support"].includes(check) || check.includes("dev")) {
+        return res.status(403).json({ message: "this name is not allowed" });
+      }
+    } else if (newName.length > 100) {
+      return res.status(400).json({ message: "name is too long" });
     }
 
-    if (/[<>{}\[\]()"'\`~#$%^&*=+\\\/|:;,?!]/.test(newNameRaw)) {
-      return res.status(403).json({ message: "caracteres invalidos" });
-    }
-
-    if (/\p{Extended_Pictographic}/u.test(newNameRaw)) {
-      return res.status(403).json({ message: "emojis non consentiti nel nome" });
-    }
-
-    const usernameLower = getBaseUsername(newNameRaw).toLowerCase() || newNameRaw.toLowerCase();
-
+    const usernameLower = visible.toLowerCase();
     if (await UserModel.isBaseUsernameTaken(usernameLower, user.id)) {
-      return res.status(409).json({ message: "ja existe um usuario com este nome ai pae" });
+      return res.status(409).json({ message: "name already taken" });
     }
 
-    const oldName = (user.username || "").toString();
-    const finalUsername = rebuildStyledUsername(oldName, newNameRaw);
+    const oldName = String(user.username || "");
+    // Names with tags are saved exactly as typed
+    const finalUsername = newName.includes("<") ? newName : rebuildStyledUsername(oldName, newName);
 
-    const updates = {
-      username: finalUsername,
-      "userProfile.userName": finalUsername,
-      usernameLower
-    };
-
-    const updatedUser = await UserModel.update(user.stumbleId, updates);
+    const result = await database.collections.Users.updateOne(
+      { stumbleId: user.stumbleId },
+      { $set: { username: finalUsername, usernameLower, "userProfile.userName": finalUsername } }
+    );
+    if (result.matchedCount !== 1) {
+      return res.status(404).json({ message: "user not found in database" });
+    }
 
     await UserModel.removeBalance(user.deviceId, "gems", 100);
+    const updatedUser = await UserModel.findByStumbleId(user.stumbleId);
 
-    console.log(`${oldName} ha cambiato nome in ${finalUsername}`);
+    console.log(`[USERNAME] ${oldName} -> ${finalUsername}`);
     return res.status(200).json({ User: updatedUser });
   } catch (err) {
+    if (err && err.code === 11000) {
+      return res.status(409).json({ message: "name already taken" });
+    }
     console.error("Username Update error:", err);
-    return res.status(500).json({ message: "Internal server error" });
+    return res.status(503).json({ message: "name was not saved" });
   }
 }
 
