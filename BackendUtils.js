@@ -3115,7 +3115,7 @@ class NewsController {
         };
       });
 
-      const videoUrl = "https://www.youtube.com/watch?v=WJ-Vj0lrr3Q";
+      const videoUrl = "https://www.youtube.com/watch?v=e1q-TuHdc4Y";
       const videoTimestamp = "2026-10-20T19:00:00.000Z";
       const videoTitle = "StumbleRoxa Video";
       const videoThumbnail = "https://img.youtube.com/vi/e1q-TuHdc4Y/hqdefault.jpg";
@@ -3134,7 +3134,7 @@ class NewsController {
           Language: "en",
           ImagePath: videoThumbnail,
           HeaderText: videoTitle,
-          ContentText: "text",
+          ContentText: "",
           NewsType: "video",
           Timestamp: videoTimestamp,
           Header: videoTitle,
