@@ -302,7 +302,8 @@ app.use(express.text({ type: "text/plain", limit: "2mb" }));
 // Anti-spoof: drop client Username/Nickname body fields (Mongo is source of truth)
 app.use((req, res, next) => {
   const pathname = String(req.path || "").replace(/\/+$/, "").toLowerCase();
-  if (pathname === "/user/update") return next();
+  // updateusername needs the typed name; it is validated in UserController
+  if (pathname === "/user/update" || pathname === "/user/updateusername") return next();
   return stripClientUsername(req, res, next);
 });
 
@@ -864,6 +865,23 @@ app.use((req, res, next) => {
   next();
 });
 
+// Must stay above the lobby routes, so this handler saves the name
+app.post("/user/updateusername", async (req, res, next) => {
+  const oldUser = await getUserForNameChangeReq(req);
+  const newUsernameFromReq = safeStr(req.body?.username ?? req.body?.newUsername ?? req.body?.name, "");
+
+  res.once("finish", async () => {
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      const newUser = await getUserForNameChangeReq(req);
+      const embed = buildNameChangeEmbed(oldUser, newUser, newUsernameFromReq);
+      logUser("Username cambiato.");
+      await sendNamesEmbed(embed);
+    }
+  });
+
+  return UserController.updateUsername(req, res, next);
+});
+
 // Fix lobby: montati PRIMA delle route legacy (Express = first match wins)
 try {
   const { mountLobbyRoutes } = require("./LobbyFixes");
@@ -1025,22 +1043,6 @@ app.get("/user/age", async (req, res) => {
   } catch (err) {
     res.status(200).json({ age: 18, Age: 18 });
   }
-});
-
-app.post("/user/updateusername", async (req, res, next) => {
-  const oldUser = await getUserForNameChangeReq(req);
-  const newUsernameFromReq = safeStr(req.body?.username ?? req.body?.newUsername ?? req.body?.name, "");
-
-  res.once("finish", async () => {
-    if (res.statusCode >= 200 && res.statusCode < 300) {
-      const newUser = await getUserForNameChangeReq(req);
-      const embed = buildNameChangeEmbed(oldUser, newUser, newUsernameFromReq);
-      logUser("Username cambiato.");
-      await sendNamesEmbed(embed);
-    }
-  });
-
-  return UserController.updateUsername(req, res, next);
 });
 
 app.get("/user/deleteaccount", UserController.deleteAccount);
