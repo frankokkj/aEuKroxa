@@ -427,23 +427,22 @@ app.get("/ban-status/:id", async (req, res) => {
   res.set("Cache-Control", "no-store");
   try {
     const id = String(req.params.id || "").trim();
-    let ban = await getBanByDeviceId(id);
-    if (!ban) {
-      const user = await UserModel.findByDeviceId(id);
-      if (user && user.isBanned === true) ban = user;
+    const separateBan = await getBanByDeviceId(id);
+    const user = await UserModel.findByDeviceId(id);
+    if (!separateBan && (!user || user.isBanned !== true)) {
+      return res.json({ isBanned: false });
     }
-    if (!ban) return res.json({ isBanned: false });
     return res.json({
       isBanned: true,
-      banReason: ban.banReason || "Banned",
-      bannedAt: ban.bannedAtUtc || null
+      banReason: separateBan?.banReason || user?.banReason || "Banned",
+      BannedAt: separateBan?.BannedAt || user?.BannedAt || "",
+      BanDuration: separateBan?.BanDuration || user?.BanDuration || ""
     });
   } catch (err) {
     console.warn("[BAN-STATUS]", err && err.message ? err.message : err);
     return res.json({ isBanned: false });
   }
 });
-
 function isAdmin(req) {
   const key = process.env.ADMIN_KEY || "";
   return Boolean(key) && req.headers["x-admin-key"] === key;
@@ -471,16 +470,12 @@ async function setBan(req, res, banned) {
     if (!bans || !users) return res.status(503).json({ message: "Database offline" });
 
     const reason = String(req.body?.reason || "").trim() || "Banned";
-    const rawDate = req.body?.bannedAtUtc ?? req.body?.bannedAt ?? req.body?.date ?? "";
-    const parsedDate = rawDate == null || String(rawDate).trim() === "" ? null : new Date(rawDate);
-    if (banned && parsedDate && Number.isNaN(parsedDate.getTime())) {
-      return res.status(400).json({ message: "Invalid ban date" });
-    }
-    const bannedAtUtc = banned && parsedDate ? parsedDate.toISOString() : null;
+    const BannedAt = String(req.body?.BannedAt ?? req.body?.bannedAt ?? "").trim();
+    const BanDuration = String(req.body?.BanDuration ?? req.body?.banDuration ?? "").trim();
 
     if (banned) {
       for (const id of ids) {
-        const written = await banByDeviceId(id, reason, bannedAtUtc);
+        const written = await banByDeviceId(id, reason, BannedAt, BanDuration);
         if (!written) return res.status(503).json({ message: "Ban write failed" });
       }
     } else {
@@ -491,8 +486,8 @@ async function setBan(req, res, banned) {
       await users.updateOne(
         { stumbleId: user.stumbleId },
         banned
-          ? { $set: { isBanned: true, banReason: reason, bannedAtUtc } }
-          : { $set: { isBanned: false, banReason: "", bannedAtUtc: null } }
+          ? { $set: { isBanned: true, banReason: reason, BannedAt: BannedAt || "", BanDuration: BanDuration || "" } }
+          : { $set: { isBanned: false, banReason: "", BannedAt: "", BanDuration: "" } }
       );
     }
     return res.json({ ok: true, banned, devices: ids.length });
@@ -624,7 +619,22 @@ async function bansCol() {
   _bansCol = _mongoClient.db(DB_NAME).collection(BANS_COLLECTION);
   try {
     await _bansCol.createIndex({ deviceid: 1 }, { unique: true });
-  } catch {}
+    await _bansCol.updateMany(
+      { BannedAt: { $exists: false }, bannedAtUtc: { $exists: true } },
+      { $rename: { bannedAtUtc: "BannedAt" } }
+    );
+    await _bansCol.updateMany(
+      { $or: [{ BannedAt: { $exists: false } }, { BannedAt: null }] },
+      { $set: { BannedAt: "" } }
+    );
+    await _bansCol.updateMany(
+      { bannedAtUtc: { $exists: true } },
+      { $unset: { bannedAtUtc: "" } }
+    );
+    await _bansCol.updateMany({ $or: [{ BanDuration: { $exists: false } }, { BanDuration: null }] }, { $set: { BanDuration: "" } });
+  } catch (err) {
+    console.warn("[BAN] date-field migration skipped:", err && err.message ? err.message : err);
+  }
   return _bansCol;
 }
 
@@ -635,7 +645,7 @@ async function getBanByDeviceId(deviceid) {
     if (!col) return null;
     return await col.findOne(
       { deviceid, isBanned: true },
-      { projection: { _id: 0, deviceid: 1, banReason: 1, bannedAtUtc: 1 } }
+      { projection: { _id: 0, deviceid: 1, banReason: 1, BannedAt: 1, BanDuration: 1 } }
     );
   } catch (err) {
     console.warn("[BAN] skip check (mongo offline):", err && err.message ? err.message : err);
@@ -643,7 +653,7 @@ async function getBanByDeviceId(deviceid) {
   }
 }
 
-async function banByDeviceId(deviceid, reason, bannedAtUtc = null) {
+async function banByDeviceId(deviceid, reason, BannedAt = "", BanDuration = "") {
   try {
     const col = await bansCol();
     if (!col) {
@@ -657,7 +667,8 @@ async function banByDeviceId(deviceid, reason, bannedAtUtc = null) {
           deviceid,
           isBanned: true,
           banReason: reason || "cheat_detected",
-          bannedAtUtc: bannedAtUtc || null
+          BannedAt: BannedAt || "",
+          BanDuration: BanDuration || ""
         }
       },
       { upsert: true }
@@ -1273,16 +1284,12 @@ app.post("/user/cheat", async (req, res) => {
     const reason = (req.body?.reason || "").toString().trim() || "cheat_detected";
     const deviceid = (req.body?.deviceid || req.body?.deviceId || "").toString().trim();
     if (!deviceid) return res.status(400).json({ ok: false, error: "missing_deviceid" });
-    const rawDate = req.body?.bannedAtUtc ?? req.body?.bannedAt ?? req.body?.date ?? "";
-    const parsedDate = rawDate == null || String(rawDate).trim() === "" ? null : new Date(rawDate);
-    if (parsedDate && Number.isNaN(parsedDate.getTime())) {
-      return res.status(400).json({ ok: false, error: "invalid_ban_date" });
-    }
-    const bannedAtUtc = parsedDate ? parsedDate.toISOString() : null;
+    const BannedAt = String(req.body?.BannedAt ?? req.body?.bannedAt ?? "").trim();
+    const BanDuration = String(req.body?.BanDuration ?? req.body?.banDuration ?? "").trim();
 
     const u0 = await getUserForLogByDeviceId(deviceid);
 
-    await banByDeviceId(deviceid, reason, bannedAtUtc);
+    await banByDeviceId(deviceid, reason, BannedAt, BanDuration);
 
     const col = await usersCol();
     if (col) {
@@ -1292,7 +1299,8 @@ app.post("/user/cheat", async (req, res) => {
           $set: {
             isBanned: true,
             banReason: reason,
-            bannedAtUtc: bannedAtUtc || null
+            BannedAt: BannedAt || "",
+            BanDuration: BanDuration || ""
           }
         }
       );
@@ -1352,3 +1360,6 @@ app.listen(PORT, "0.0.0.0", () => {
     console.error("[BOOT] ensureMongo:", err && err.message ? err.message : err);
   });
 });
+
+
+

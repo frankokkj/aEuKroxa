@@ -323,7 +323,19 @@ class Database {
       await users.updateMany({ nameSecurity: { $exists: false } }, { $set: { nameSecurity: true } });
       await users.updateMany({ isBanned: { $exists: false } }, { $set: { isBanned: false } });
       await users.updateMany({ banReason: { $exists: false } }, { $set: { banReason: "" } });
-      await users.updateMany({ bannedAtUtc: { $exists: false } }, { $set: { bannedAtUtc: null } });
+      await users.updateMany({ $or: [{ BanDuration: { $exists: false } }, { BanDuration: null }] }, { $set: { BanDuration: "" } });
+      await users.updateMany(
+        { BannedAt: { $exists: false }, bannedAtUtc: { $exists: true } },
+        { $rename: { bannedAtUtc: "BannedAt" } }
+      );
+      await users.updateMany(
+        { $or: [{ BannedAt: { $exists: false } }, { BannedAt: null }] },
+        { $set: { BannedAt: "" } }
+      );
+      await users.updateMany(
+        { bannedAtUtc: { $exists: true } },
+        { $unset: { bannedAtUtc: "" } }
+      );
       for (const [region, list] of Object.entries(REGION_COUNTRIES)) {
         await users.updateMany(
           { country: { $in: list.split(" ") }, region: { $ne: region } },
@@ -1110,7 +1122,8 @@ class UserModel {
       nameSecurity: true,
       isBanned: false,
       banReason: "",
-      bannedAtUtc: null,
+      BannedAt: "",
+      BanDuration: "",
       inventory: [{
         userId,
         itemId: 803,
@@ -4628,3 +4641,4 @@ module.exports = {
   stripTrailingColorWhite,
   getBaseUsername
 };
+
