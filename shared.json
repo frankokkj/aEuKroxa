@@ -79046,7 +79046,8 @@
            "CountrySettings" : [],
            "EnableSocialLinks" : true,
            "GlobalLinks" : [
-              { "ID" : "discord", "Url" : "https://discord.gg/3VhSJ5jEbG" },
+              { "ID" : "discord", "Url" : "https://discord.gg/6KKtkkbQCd" },
+              { "ID" : "youtube", "Url" : "https://www.youtube.com/@fwfranko" },
               { "ID" : "tiktok", "Url" : "https://www.tiktok.com/@frankovfx?_r=1&_t=ZG-9AiU3X9qVw8" }
            ]
         },
