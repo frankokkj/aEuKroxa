@@ -1320,8 +1320,3 @@ function mapLeaderboardRow(u) {
 function filterNonZero(list) {
   return list.filter(u => (Number(u?.age ?? u?.crowns ?? u?.score ?? u?.value ?? 0) || 0) > 0);
 }
-
-
-
-
-
