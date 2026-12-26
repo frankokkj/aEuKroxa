@@ -856,7 +856,7 @@ app.post("/user/login", async (req, res, next) => {
         const ban = await getBanByDeviceId(deviceid);
         if (ban) {
           console.warn("[LOGIN] rejected: device ID matched the separate bans collection");
-          return res.status(403).send("BANNED");
+          return res.status(403).json(bannedPayload());
         }
       } catch (banErr) {
         console.warn("[LOGIN] ban check skipped:", banErr && banErr.message ? banErr.message : banErr);
@@ -866,7 +866,7 @@ app.post("/user/login", async (req, res, next) => {
         const user = await UserModel.findByDeviceId(deviceid);
         if (user && user.isBanned === true) {
           console.warn("[LOGIN] rejected: existing Users record has isBanned=true");
-          return res.status(403).send("BANNED");
+          return res.status(403).json(bannedPayload());
         }
       } catch (banUserErr) {
         console.warn("[LOGIN] ban user check skipped:", banUserErr && banUserErr.message ? banUserErr.message : banUserErr);
@@ -1153,13 +1153,13 @@ app.post("/api/v1/userLoginExternal", async (req, res, next) => {
     const deviceid = getDeviceIdFromReq(req);
     if (deviceid) {
       const ban = await getBanByDeviceId(deviceid);
-      if (ban) return res.status(403).send("BANNED");
+      if (ban) return res.status(403).json(bannedPayload());
 
       try {
         const user = await UserModel.findByDeviceId(deviceid);
         if (user && user.isBanned === true) {
           console.warn("[LOGIN] rejected: existing Users record has isBanned=true");
-          return res.status(403).send("BANNED");
+          return res.status(403).json(bannedPayload());
         }
       } catch (banUserErr) {
         console.warn("[LOGIN_EXTERNAL] ban user check skipped:", banUserErr && banUserErr.message ? banUserErr.message : banUserErr);
@@ -1297,5 +1297,7 @@ function mapLeaderboardRow(u) {
 function filterNonZero(list) {
   return list.filter(u => (Number(u?.age ?? u?.crowns ?? u?.score ?? u?.value ?? 0) || 0) > 0);
 }
+
+
 
 
