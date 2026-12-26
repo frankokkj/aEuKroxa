@@ -824,27 +824,50 @@ app.get(["/matchmaking/filter", "/matchmaking/filter/"], MatchmakingController.g
 app.get("/ban-status/:id", async (req, res) => {
   try {
     const deviceid = String(req.params.id || "").trim();
-    if (!deviceid) return res.status(400).json({ isBanned: false });
+    if (!deviceid) return res.json({ isBanned: false, IsBanned: false });
 
-    const separateBan = await getBanByDeviceId(deviceid);
+    const idCandidates = [...new Set([
+      deviceid,
+      deviceid.toLowerCase(),
+      deviceid.toUpperCase(),
+      deviceid.replace(/-/g, "")
+    ])];
+
+    const banCol = await bansCol();
+    const separateBan = banCol
+      ? await banCol.findOne(
+          { deviceid: { $in: idCandidates }, isBanned: true },
+          { projection: { _id: 0, deviceid: 1, banReason: 1, bannedAtUtc: 1 } }
+        )
+      : null;
     if (separateBan) {
-      return res.json({
-        isBanned: true,
-        banReason: separateBan.banReason || "Banned",
-        bannedAtUtc: separateBan.bannedAtUtc || null
-      });
+      const reason = separateBan.banReason || "Banned";
+      const date = separateBan.bannedAtUtc || null;
+      return res.json({ isBanned: true, IsBanned: true, banReason: reason, BannedReason: reason, bannedAtUtc: date, BannedAt: date });
     }
 
-    const user = await UserModel.findByDeviceId(deviceid);
-    if (!user || user.isBanned !== true) return res.json({ isBanned: false });
-    return res.json({
-      isBanned: true,
-      banReason: user.banReason || "Banned",
-      bannedAtUtc: user.bannedAtUtc || null
-    });
+    const userCol = await usersCol();
+    const user = userCol
+      ? await userCol.findOne(
+          {
+            $or: [
+              { deviceId: { $in: idCandidates } },
+              { deviceid: { $in: idCandidates } },
+              { alternateDeviceIds: { $in: idCandidates } }
+            ],
+            isBanned: true
+          },
+          { projection: { _id: 0, banReason: 1, bannedAtUtc: 1 } }
+        )
+      : null;
+    if (!user) return res.json({ isBanned: false, IsBanned: false });
+
+    const reason = user.banReason || "Banned";
+    const date = user.bannedAtUtc || null;
+    return res.json({ isBanned: true, IsBanned: true, banReason: reason, BannedReason: reason, bannedAtUtc: date, BannedAt: date });
   } catch (err) {
     console.warn("[BAN] status lookup failed:", err && err.message ? err.message : err);
-    return res.status(200).json({ isBanned: false });
+    return res.status(200).json({ isBanned: false, IsBanned: false });
   }
 });
 
@@ -1297,6 +1320,7 @@ function mapLeaderboardRow(u) {
 function filterNonZero(list) {
   return list.filter(u => (Number(u?.age ?? u?.crowns ?? u?.score ?? u?.value ?? 0) || 0) > 0);
 }
+
 
 
 
