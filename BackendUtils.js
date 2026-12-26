@@ -3961,102 +3961,69 @@ colourData: {
     }
   }
 
+  // Waiting matches per tournament: { partyId, players, createdAt }
+  static queues = new Map();
+
+  /** Removes a player from the queue and drops empty or old matches. */
+  static leaveQueue(tournamentId, stumbleId) {
+    let wasQueued = false;
+    const queue = (TournamentXController.queues.get(tournamentId) || []).filter((party) => {
+      if (party.players.includes(stumbleId)) wasQueued = true;
+      party.players = party.players.filter((id) => id !== stumbleId);
+      return party.players.length > 0 && Date.now() - party.createdAt < 90000;
+    });
+    TournamentXController.queues.set(tournamentId, queue);
+    return wasQueued;
+  }
+
   static async join(req, res) {
     try {
       const { user } = req;
       const tournamentId = parseInt(req.params.tournamentId);
       const tournament = TournamentXController.tournaments.find(t => t.id === tournamentId);
 
-      if (!tournament) {
-        return res.status(404).json({ message: "torneio nao encontrado" });
-      }
-
-      if (!tournament.isEnabled) {
-        return res.status(400).json({ message: "torneio desativado" });
-      }
+      if (!user) return res.status(401).json({ message: "unauthorized" });
+      if (!tournament) return res.status(404).json({ message: "torneio nao encontrado" });
+      if (!tournament.isEnabled) return res.status(400).json({ message: "torneio desativado" });
 
       const now = new Date();
       if (now < tournament.startTime || now > tournament.endTime) {
         return res.status(400).json({ message: "torneio nao esta ativo no momento" });
       }
 
-      if (tournament.entryCurrencyCost > 0) {
-        const userBalance = UserModel.getBalanceAmount(user, tournament.entryCurrencyType);
-        if (userBalance < tournament.entryCurrencyCost) {
-          return res.status(400).json({
-            message: `saldo insuficiente de ${tournament.entryCurrencyType}`
-          });
-        }
-
-        await UserModel.removeBalance(user.deviceId, tournament.entryCurrencyType, tournament.entryCurrencyCost);
+      const cost = tournament.entryCurrencyCost;
+      if (cost > 0 && UserModel.getBalanceAmount(user, tournament.entryCurrencyType) < cost) {
+        return res.status(400).json({ message: `saldo insuficiente de ${tournament.entryCurrencyType}` });
       }
 
-      tournament.players.push({
-        stumbleId: user.stumbleId,
-        userId: user.id,
-        username: user.username
-      });
+      // A retry must not occupy two places, or charge twice while still queued
+      const alreadyQueued = TournamentXController.leaveQueue(tournamentId, user.stumbleId);
 
-      const entryToken = `tournament-${tournament.id}-${Date.now()}`;
-      const expiryDate = tournament.endTime.toISOString();
-
-      const maps = [];
-      const roundsQualified = [];
-
-      if (Array.isArray(tournament.rounds)) {
-        for (const round of tournament.rounds) {
-          if (Array.isArray(round.permittedLevels)) {
-            round.permittedLevels.forEach(lvl => maps.push({ id: lvl }));
-          }
-          if (round.maxPlayersToProgress) {
-            roundsQualified.push(round.maxPlayersToProgress);
-          }
-        }
-      }
-
-      if (!Array.isArray(tournament.partys)) {
-        tournament.partys = [];
-      }
-
-      const maxPlayers = tournament.maxPlayers || 2;
-      let partyId;
-      let MatchmakerTag;
-      let found = false;
-
-      for (const partyList of tournament.partys) {
-        for (const party of partyList) {
-          if (party.players.length < maxPlayers) {
-            party.players.push(user.stumbleId);
-            MatchmakerTag = party.partyId;
-            partyId = party.partyId;
-            found = true;
-            break;
-          }
-        }
-        if (found) break;
-      }
-
-      if (!found) {
-        const newParty = {
-          partyId: `tournament-${tournament.id}-${Math.floor(Math.random() * 9999)}`,
-          players: [user.stumbleId]
+      const queue = TournamentXController.queues.get(tournamentId);
+      let party = queue.find((p) => p.players.length < tournament.maxPlayers);
+      if (!party) {
+        party = {
+          partyId: `tournament-${tournament.id}-${crypto.randomBytes(4).toString("hex")}`,
+          players: [],
+          createdAt: Date.now()
         };
-        tournament.partys.push([newParty]);
-        MatchmakerTag = newParty.partyId;
-        partyId = newParty.partyId;
+        queue.push(party);
+      }
+      party.players.push(user.stumbleId);
+
+      if (cost > 0 && !alreadyQueued) {
+        await UserModel.removeBalance(user.deviceId, tournament.entryCurrencyType, cost);
       }
 
-      const response = {
-        entryToken,
-        MatchmakerTag,
+      console.log(`[TOURX] ${user.username} -> ${party.partyId} (${party.players.length}/${tournament.maxPlayers})`);
+      return res.status(200).json({
+        entryToken: `tournament-${tournament.id}-${Date.now()}`,
+        MatchmakerTag: party.partyId,
         requestId: user.stumbleId
-      };
-
-      console.log(`coloquei o ${user.username} na partida ${partyId} no torneio ${tournament.nameKey} com id ${tournament.id} e token ${entryToken}`);
-      res.status(200).json(response);
+      });
     } catch (err) {
       console.error("erro ao entrar no torneio:", err);
-      res.status(500).json({ message: "erro interno do servidor" });
+      return res.status(500).json({ message: "erro interno do servidor" });
     }
   }
 
@@ -4066,22 +4033,17 @@ colourData: {
       const tournamentId = parseInt(req.params.tournamentId);
       const tournament = TournamentXController.tournaments.find(t => t.id === tournamentId);
 
-      if (!tournament) {
-        return res.status(404).json({ message: "torneio nao encontrado" });
-      }
+      if (!user) return res.status(401).json({ message: "unauthorized" });
+      if (!tournament) return res.status(404).json({ message: "torneio nao encontrado" });
 
-      const playerIndex = tournament.players.findIndex(p => p.stumbleId === user.stumbleId);
-      if (playerIndex !== -1) {
-        tournament.players.splice(playerIndex, 1);
-        if (tournament.entryCurrencyCost > 0) {
-          await UserModel.addBalance(user.deviceId, tournament.entryCurrencyType, tournament.entryCurrencyCost);
-        }
+      const wasQueued = TournamentXController.leaveQueue(tournamentId, user.stumbleId);
+      if (wasQueued && tournament.entryCurrencyCost > 0) {
+        await UserModel.addBalance(user.deviceId, tournament.entryCurrencyType, tournament.entryCurrencyCost);
       }
-
-      res.status(200).json({ message: "saiu" });
+      return res.status(200).json({ message: "saiu" });
     } catch (err) {
-      console.error("tournamentx", "erro ao sair do torneio:", err);
-      res.status(500).json({ message: "erro interno do servidor" });
+      console.error("erro ao sair do torneio:", err);
+      return res.status(500).json({ message: "erro interno do servidor" });
     }
   }
 
