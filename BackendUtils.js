@@ -192,6 +192,24 @@ const BackendUtils = {
   }
 };
 
+const REGION_COUNTRIES = {
+  na: "US CA MX GT BZ SV HN NI CR PA CU DO HT JM BS BB TT PR AG DM GD KN LC VC BM KY AW CW GL VI VG TC AI MS GP MQ SX BQ MF BL PM",
+  sa: "BR AR CL CO PE VE EC BO PY UY GY SR GF FK",
+  eu: "IT FR DE GB ES PT NL BE LU CH AT IE DK NO SE FI IS PL CZ SK HU RO BG GR HR SI RS BA ME MK AL XK EE LV LT UA BY MD RU MT CY AD MC SM VA LI FO GI IM JE GG AX SJ TR",
+  as: "CN JP KR KP TW HK MO MN IN PK BD LK NP BT MV AF TH VN LA KH MM MY SG ID PH BN TL KZ UZ TM KG TJ GE AM AZ",
+  oc: "AU NZ FJ PG SB VU NC PF WS TO KI TV NR FM MH PW GU MP AS CK NU TK WF",
+  af: "ZA EG MA DZ TN LY SD SS ET ER DJ SO KE UG TZ RW BI CD CG GA GQ CM CF TD NE NG BJ TG GH CI LR SL GN GW SN GM ML BF MR CV ST AO ZM ZW MW MZ BW NA LS SZ MG MU SC KM RE YT EH SH",
+  ae: "AE SA QA KW BH OM YE IQ IR JO LB SY IL PS"
+};
+
+function getRegionForCountry(country) {
+  const code = String(country || "").trim().toUpperCase();
+  for (const [region, list] of Object.entries(REGION_COUNTRIES)) {
+    if (list.split(" ").includes(code)) return region;
+  }
+  return "un";
+}
+
 class Database {
   constructor() {
     this.mongoUri = MONGO_URI;
@@ -299,6 +317,21 @@ class Database {
     this.collections.Tournaments = this.db.collection("Tournaments");
     this.collections.TournamentParticipants = this.db.collection("TournamentParticipants");
     this.ready = true;
+
+    try {
+      const users = this.collections.Users;
+      await users.updateMany({ isBanned: { $exists: false } }, { $set: { isBanned: false } });
+      await users.updateMany({ banReason: { $exists: false } }, { $set: { banReason: "" } });
+      await users.updateMany({ bannedAtUtc: { $exists: false } }, { $set: { bannedAtUtc: null } });
+      for (const [region, list] of Object.entries(REGION_COUNTRIES)) {
+        await users.updateMany(
+          { country: { $in: list.split(" ") }, region: { $ne: region } },
+          { $set: { region } }
+        );
+      }
+    } catch (err) {
+      console.error("[BOOT] ban/region backfill:", err.message);
+    }
 
     try {
       await this.createIndexes();
@@ -1040,8 +1073,8 @@ class UserModel {
     
     // Country: uppercase (2 lettere) - supporta tutti i codici ISO paese
     const country = countryCode.toUpperCase();
-    // Region: lowercase delle stesse 2 lettere del country - supporta tutti i paesi
-    const region = country.toLowerCase();
+    // Region: matchmaking area (na, sa, eu, as, oc, af, ae) derived from the country
+    const region = getRegionForCountry(country);
     const now = new Date();
     const userId = Math.floor(Math.random() * 99999);
     const username = '.gg/sgroxa' + BackendUtils.GenCaracters(5).toUpperCase();
@@ -1066,6 +1099,8 @@ class UserModel {
       EventsWon: 0,
       hiddenRating: 0,
       isBanned: false,
+      banReason: "",
+      bannedAtUtc: null,
       inventory: [{
         userId,
         itemId: 803,
@@ -4506,8 +4541,7 @@ class MatchmakingController {
       const version = user.version || '0';
       const platform = user.userProfile?.nativePlatformName || 'null';
       const skillTier = Math.floor((user.skillRating || 0) / 1000);
-      const regionCodes = ['na', 'eu', 'as', 'sa', 'af', 'oc', 'ae'];
-      const region = regionCodes[Math.floor(Math.random() * regionCodes.length)];
+      const region = user.region || "un";
 
       const matchmakingFilter = `${sharedType}_${version}_${platform}_${skillTier}_${region}`;
 
