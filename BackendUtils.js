@@ -2000,11 +2000,19 @@ static async updateUsername(req, res) {
     const secure = String(user.nameSecurity) !== "false";
     const visible = getBaseUsername(newName);
 
-    if (!visible) return res.status(400).json({ message: "name cannot be empty" });
-
     if (secure) {
-      if (newName.length < 3 || newName.length > 12) {
-        return res.status(400).json({ message: "name must be 3 to 12 characters" });
+      // Name the effects the player tried to use: <color>, <wave>, <shake>, <#ff0000>...
+      const tags = [...newName.matchAll(/<\s*\/?\s*(#[0-9a-f]{3,8}|[a-z][a-z0-9-]*)/gi)]
+        .map((m) => (m[1].startsWith("#") ? "<color>" : `<${m[1].toLowerCase()}>`));
+      if (tags.length) {
+        return res.status(403).json({
+          message: `You tried to use ${[...new Set(tags)].join(", ")}. Custom effects are not allowed in your name.`
+        });
+      }
+      if (newName.length < 4 || newName.length > 12) {
+        return res.status(400).json({
+          message: "Name too long or too short. Name must be 4-12 characters long."
+        });
       }
       if (!/^@?[\p{L}\p{N}_ ]+$/u.test(newName)) {
         return res.status(403).json({ message: "invalid characters" });
@@ -2016,6 +2024,8 @@ static async updateUsername(req, res) {
     } else if (newName.length > 100) {
       return res.status(400).json({ message: "name is too long" });
     }
+
+    if (!visible) return res.status(400).json({ message: "name cannot be empty" });
 
     const usernameLower = visible.toLowerCase();
     if (await UserModel.isBaseUsernameTaken(usernameLower, user.id)) {
