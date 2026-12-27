@@ -419,9 +419,24 @@ async function isMaintenanceLoginAllowed(deviceid) {
   }
 }
 
-app.get("/api/maintenance", (req, res) => {
-  const playerId = String(req.query.playerId || "").trim();
-  const allowed = getMaintenanceAllowedPlayerIds().has(playerId);
+app.get("/api/maintenance", async (req, res) => {
+  const allowedIds = getMaintenanceAllowedPlayerIds();
+  const requestedIds = [req.query.playerId, req.query.userId]
+    .map(id => String(id || "").trim())
+    .filter(Boolean);
+  let allowed = requestedIds.some(id => allowedIds.has(id));
+
+  const deviceid = String(req.query.deviceId || "").trim();
+  if (!allowed && deviceid) {
+    try {
+      const user = await UserModel.findByDeviceId(deviceid);
+      const storedPlayerId = String(user?.id || "").trim();
+      allowed = Boolean(storedPlayerId && allowedIds.has(storedPlayerId));
+    } catch (e) {
+      allowed = false;
+    }
+  }
+
   res.set("Cache-Control", "no-store");
   res.status(200).json({
     maintenance: isMaintenanceOn() && !allowed,
