@@ -420,9 +420,11 @@ async function isMaintenanceLoginAllowed(deviceid) {
 }
 
 app.get("/api/maintenance", (req, res) => {
+  const playerId = String(req.query.playerId || "").trim();
+  const allowed = getMaintenanceAllowedPlayerIds().has(playerId);
   res.set("Cache-Control", "no-store");
   res.status(200).json({
-    maintenance: isMaintenanceOn(),
+    maintenance: isMaintenanceOn() && !allowed,
     message: process.env.MAINTENANCE_MESSAGE || "Servers are under maintenance."
   });
 });
