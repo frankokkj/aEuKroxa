@@ -20,6 +20,25 @@ if (!process.env.LeagueSalt || !String(process.env.LeagueSalt).trim()) {
 const { generateAuthPayload } = require("./SharedUtils");
 const SharedData = require("./shared.json");
 
+function maintenanceEnabled() {
+  return String(process.env.MAINTENANCE_MODE || "false").trim().toLowerCase() === "true";
+}
+
+function maintenanceMessage() {
+  return process.env.MAINTENANCE_MESSAGE || "Servers are under maintenance.";
+}
+
+function maintenanceAllowedByIds(values) {
+  const allowed = new Set(
+    String(process.env.MAINTENANCE_ALLOWED_PLAYER_IDS || "")
+      .split(",")
+      .map(value => value.trim().toLowerCase())
+      .filter(Boolean)
+  );
+
+  return values.some(value => value !== undefined && value !== null && allowed.has(String(value).trim().toLowerCase()));
+}
+
 
 const isAllSkinsUnlocked = true;
 const isAllEmotesUnlocked = true;
@@ -192,24 +211,6 @@ const BackendUtils = {
   }
 };
 
-const REGION_COUNTRIES = {
-  na: "US CA MX GT BZ SV HN NI CR PA CU DO HT JM BS BB TT PR AG DM GD KN LC VC BM KY AW CW GL VI VG TC AI MS GP MQ SX BQ MF BL PM",
-  sa: "BR AR CL CO PE VE EC BO PY UY GY SR GF FK",
-  eu: "IT FR DE GB ES PT NL BE LU CH AT IE DK NO SE FI IS PL CZ SK HU RO BG GR HR SI RS BA ME MK AL XK EE LV LT UA BY MD RU MT CY AD MC SM VA LI FO GI IM JE GG AX SJ TR",
-  as: "CN JP KR KP TW HK MO MN IN PK BD LK NP BT MV AF TH VN LA KH MM MY SG ID PH BN TL KZ UZ TM KG TJ GE AM AZ",
-  oc: "AU NZ FJ PG SB VU NC PF WS TO KI TV NR FM MH PW GU MP AS CK NU TK WF",
-  af: "ZA EG MA DZ TN LY SD SS ET ER DJ SO KE UG TZ RW BI CD CG GA GQ CM CF TD NE NG BJ TG GH CI LR SL GN GW SN GM ML BF MR CV ST AO ZM ZW MW MZ BW NA LS SZ MG MU SC KM RE YT EH SH",
-  ae: "AE SA QA KW BH OM YE IQ IR JO LB SY IL PS"
-};
-
-function getRegionForCountry(country) {
-  const code = String(country || "").trim().toUpperCase();
-  for (const [region, list] of Object.entries(REGION_COUNTRIES)) {
-    if (list.split(" ").includes(code)) return region;
-  }
-  return "un";
-}
-
 class Database {
   constructor() {
     this.mongoUri = MONGO_URI;
@@ -317,34 +318,6 @@ class Database {
     this.collections.Tournaments = this.db.collection("Tournaments");
     this.collections.TournamentParticipants = this.db.collection("TournamentParticipants");
     this.ready = true;
-
-    try {
-      const users = this.collections.Users;
-      await users.updateMany({ nameSecurity: { $exists: false } }, { $set: { nameSecurity: true } });
-      await users.updateMany({ isBanned: { $exists: false } }, { $set: { isBanned: false } });
-      await users.updateMany({ banReason: { $exists: false } }, { $set: { banReason: "" } });
-      await users.updateMany({ $or: [{ BanDuration: { $exists: false } }, { BanDuration: null }] }, { $set: { BanDuration: "" } });
-      await users.updateMany(
-        { BannedAt: { $exists: false }, bannedAtUtc: { $exists: true } },
-        { $rename: { bannedAtUtc: "BannedAt" } }
-      );
-      await users.updateMany(
-        { $or: [{ BannedAt: { $exists: false } }, { BannedAt: null }] },
-        { $set: { BannedAt: "" } }
-      );
-      await users.updateMany(
-        { bannedAtUtc: { $exists: true } },
-        { $unset: { bannedAtUtc: "" } }
-      );
-      for (const [region, list] of Object.entries(REGION_COUNTRIES)) {
-        await users.updateMany(
-          { country: { $in: list.split(" ") }, region: { $ne: region } },
-          { $set: { region } }
-        );
-      }
-    } catch (err) {
-      console.error("[BOOT] ban/region backfill:", err.message);
-    }
 
     try {
       await this.createIndexes();
@@ -665,15 +638,7 @@ function stripTrailingColorWhite(name) {
 
 /** Strip TMP / rich-text tags like <wave:…>, <color=…>, <#RRGGBB>, <sup>. */
 function stripRichTags(text) {
-  return unwrapEffectTags(text).replace(/<[^>]*>/g, "");
-}
-
-/** <glitch=name> and <gradient=...=name> keep the name inside the tag. */
-function unwrapEffectTags(text) {
-  return String(text || "")
-    .replace(/<glitch=([^<>]+)>/gi, "$1")
-    .replace(/<gradient=#?[0-9a-f]{6}=#?[0-9a-f]{6}=([^<>]*?)=[0-9]*\.?[0-9]+>/gi, "$1")
-    .replace(/<gradient=[^=<>]+=([^<>]*)>/gi, "$1");
+  return String(text || "").replace(/<[^>]*>/g, "");
 }
 
 /**
@@ -684,7 +649,7 @@ function unwrapEffectTags(text) {
  * kikeXX → kikeXX
  */
 function getBaseUsername(username) {
-  const raw = unwrapEffectTags(stripTrailingColorWhite(username));
+  const raw = stripTrailingColorWhite(username);
   if (!raw) return "";
 
   // Name + styled suffix/badge: "prox <wave:…>[W]</wave>" or "kike<color=…>"
@@ -1094,8 +1059,8 @@ class UserModel {
     
     // Country: uppercase (2 lettere) - supporta tutti i codici ISO paese
     const country = countryCode.toUpperCase();
-    // Region: matchmaking area (na, sa, eu, as, oc, af, ae) derived from the country
-    const region = getRegionForCountry(country);
+    // Region: lowercase delle stesse 2 lettere del country - supporta tutti i paesi
+    const region = country.toLowerCase();
     const now = new Date();
     const userId = Math.floor(Math.random() * 99999);
     const username = '.gg/sgroxa' + BackendUtils.GenCaracters(5).toUpperCase();
@@ -1119,11 +1084,7 @@ class UserModel {
       crowns: 0,
       EventsWon: 0,
       hiddenRating: 0,
-      nameSecurity: true,
       isBanned: false,
-      banReason: "",
-      BannedAt: "",
-      BanDuration: "",
       inventory: [{
         userId,
         itemId: 803,
@@ -1808,6 +1769,22 @@ async function VerifyPhoton(req, res) {
         const userByToken = await UserModel.findByToken(token);
         const out = photonAuthFromUser(userByToken);
         if (out) {
+          if (maintenanceEnabled() && !maintenanceAllowedByIds([
+            userByToken && userByToken.id,
+            userByToken && userByToken.Id,
+            userByToken && userByToken.stumbleId,
+            userByToken && userByToken.StumbleId,
+            userByToken && userByToken.deviceId,
+            userByToken && userByToken.DeviceId
+          ])) {
+            pushPhotonAuthLog(Object.assign({}, logBase, {
+              resultCode: 2,
+              note: "maintenance-mode",
+              ms: Date.now() - started
+            }));
+            return res.status(200).json({ ResultCode: 2, Message: maintenanceMessage() });
+          }
+
           pushPhotonAuthLog(Object.assign({}, logBase, {
             resultCode: 1,
             userId: out.UserId,
@@ -1835,6 +1812,24 @@ async function VerifyPhoton(req, res) {
     const deviceId = decoded.deviceId || decoded.DeviceId || null;
     if (stumbleId) user = await UserModel.findByStumbleId(stumbleId);
     if (!user && deviceId) user = await UserModel.findByDeviceId(deviceId);
+
+    if (maintenanceEnabled() && !maintenanceAllowedByIds([
+      stumbleId,
+      deviceId,
+      user && user.id,
+      user && user.Id,
+      user && user.stumbleId,
+      user && user.StumbleId,
+      user && user.deviceId,
+      user && user.DeviceId
+    ])) {
+      pushPhotonAuthLog(Object.assign({}, logBase, {
+        resultCode: 2,
+        note: "maintenance-mode",
+        ms: Date.now() - started
+      }));
+      return res.status(200).json({ ResultCode: 2, Message: maintenanceMessage() });
+    }
 
     const out = photonAuthFromUser(user);
     if (!out) {
@@ -1948,11 +1943,6 @@ class UserController {
 
       const photonJwt = await generatePhotonJwt(user);
 
-      if (user.isBanned) {
-        Console.warn("Login", "Rejected because the resolved or newly created user has isBanned=true");
-        return res.status(403).send("BANNED");
-      }
-
       return res.status(200).json(formatLoginResponse(user, photonJwt));
     } catch (err) {
       Console.error('Login', 'Error:', err && err.stack ? err.stack : err);
@@ -1993,81 +1983,54 @@ class UserController {
 
 static async updateUsername(req, res) {
   try {
+    const { Username } = req.body;
     const { user } = req;
+
     if (!user) return res.status(401).json({ message: "unauthorized" });
 
-    // Without this, a name could look saved while it only exists in memory
-    if (!database.ready || !database.collections.Users) {
-      return res.status(503).json({ message: "database offline, try again" });
+    const rawInput = (Username || "").toString();
+    if (!rawInput || rawInput.trim().length === 0) {
+      return res.status(409).json({ message: "nome non disponibile" });
     }
 
-    let body = req.body || {};
-    if (typeof body === "string") {
-      try { body = JSON.parse(body); } catch { body = { Username: body }; }
-    }
-    const newName = String(body.Username ?? body.username ?? body.newUsername ?? body.name ?? "")
-      .trim()
-      .replace(/\s{2,}/g, " ");
+    let newNameRaw = rawInput.trim().replace(/\s{2,}/g, " ");
 
-    // On for everyone. Only turned off by setting nameSecurity: false in MongoDB.
-    const secure = String(user.nameSecurity) !== "false";
-    const visible = getBaseUsername(newName);
-
-    if (secure) {
-      // Name the effects the player tried to use: <color>, <wave>, <shake>, <#ff0000>...
-      const tags = [...newName.matchAll(/<\s*\/?\s*(#[0-9a-f]{3,8}|[a-z][a-z0-9-]*)/gi)]
-        .map((m) => (m[1].startsWith("#") ? "<color>" : `<${m[1].toLowerCase()}>`));
-      if (tags.length) {
-        return res.status(403).json({
-          message: `You tried to use ${[...new Set(tags)].join(", ")}. Custom effects are not allowed in your name.`
-        });
-      }
-      if (newName.length < 4 || newName.length > 12) {
-        return res.status(400).json({
-          message: "Name too long or too short. Name must be 4-12 characters long."
-        });
-      }
-      if (!/^@?[\p{L}\p{N}_ ]+$/u.test(newName)) {
-        return res.status(403).json({ message: "invalid characters" });
-      }
-      const check = newName.toLowerCase().replace(/^@/, "");
-      if (["admin", "moderator", "nigger", "allah", "support"].includes(check) || check.includes("dev")) {
-        return res.status(403).json({ message: "this name is not allowed" });
-      }
-    } else if (newName.length > 100) {
-      return res.status(400).json({ message: "name is too long" });
+    if (newNameRaw.length < 3 || newNameRaw.length > 12) {
+      return res.status(401).json({ message: "so pode ter de 3 a 12 carater" });
     }
 
-    if (!visible) return res.status(400).json({ message: "name cannot be empty" });
+    if (/[<>{}\[\]()"'\`~#$%^&*=+\\\/|:;,?!]/.test(newNameRaw)) {
+      return res.status(403).json({ message: "caracteres invalidos" });
+    }
 
-    const usernameLower = visible.toLowerCase();
+    if (/\p{Extended_Pictographic}/u.test(newNameRaw)) {
+      return res.status(403).json({ message: "emojis non consentiti nel nome" });
+    }
+
+    const usernameLower = getBaseUsername(newNameRaw).toLowerCase() || newNameRaw.toLowerCase();
+
     if (await UserModel.isBaseUsernameTaken(usernameLower, user.id)) {
-      return res.status(409).json({ message: "name already taken" });
+      return res.status(409).json({ message: "ja existe um usuario com este nome ai pae" });
     }
 
-    const oldName = String(user.username || "");
-    // Names with tags are saved exactly as typed
-    const finalUsername = newName.includes("<") ? newName : rebuildStyledUsername(oldName, newName);
+    const oldName = (user.username || "").toString();
+    const finalUsername = rebuildStyledUsername(oldName, newNameRaw);
 
-    const result = await database.collections.Users.updateOne(
-      { stumbleId: user.stumbleId },
-      { $set: { username: finalUsername, usernameLower, "userProfile.userName": finalUsername } }
-    );
-    if (result.matchedCount !== 1) {
-      return res.status(404).json({ message: "user not found in database" });
-    }
+    const updates = {
+      username: finalUsername,
+      "userProfile.userName": finalUsername,
+      usernameLower
+    };
+
+    const updatedUser = await UserModel.update(user.stumbleId, updates);
 
     await UserModel.removeBalance(user.deviceId, "gems", 100);
-    const updatedUser = await UserModel.findByStumbleId(user.stumbleId);
 
-    console.log(`[USERNAME] ${oldName} -> ${finalUsername}`);
+    console.log(`${oldName} ha cambiato nome in ${finalUsername}`);
     return res.status(200).json({ User: updatedUser });
   } catch (err) {
-    if (err && err.code === 11000) {
-      return res.status(409).json({ message: "name already taken" });
-    }
     console.error("Username Update error:", err);
-    return res.status(503).json({ message: "name was not saved" });
+    return res.status(500).json({ message: "Internal server error" });
   }
 }
 
@@ -3974,69 +3937,102 @@ colourData: {
     }
   }
 
-  // Waiting matches per tournament: { partyId, players, createdAt }
-  static queues = new Map();
-
-  /** Removes a player from the queue and drops empty or old matches. */
-  static leaveQueue(tournamentId, stumbleId) {
-    let wasQueued = false;
-    const queue = (TournamentXController.queues.get(tournamentId) || []).filter((party) => {
-      if (party.players.includes(stumbleId)) wasQueued = true;
-      party.players = party.players.filter((id) => id !== stumbleId);
-      return party.players.length > 0 && Date.now() - party.createdAt < 90000;
-    });
-    TournamentXController.queues.set(tournamentId, queue);
-    return wasQueued;
-  }
-
   static async join(req, res) {
     try {
       const { user } = req;
       const tournamentId = parseInt(req.params.tournamentId);
       const tournament = TournamentXController.tournaments.find(t => t.id === tournamentId);
 
-      if (!user) return res.status(401).json({ message: "unauthorized" });
-      if (!tournament) return res.status(404).json({ message: "torneio nao encontrado" });
-      if (!tournament.isEnabled) return res.status(400).json({ message: "torneio desativado" });
+      if (!tournament) {
+        return res.status(404).json({ message: "torneio nao encontrado" });
+      }
+
+      if (!tournament.isEnabled) {
+        return res.status(400).json({ message: "torneio desativado" });
+      }
 
       const now = new Date();
       if (now < tournament.startTime || now > tournament.endTime) {
         return res.status(400).json({ message: "torneio nao esta ativo no momento" });
       }
 
-      const cost = tournament.entryCurrencyCost;
-      if (cost > 0 && UserModel.getBalanceAmount(user, tournament.entryCurrencyType) < cost) {
-        return res.status(400).json({ message: `saldo insuficiente de ${tournament.entryCurrencyType}` });
+      if (tournament.entryCurrencyCost > 0) {
+        const userBalance = UserModel.getBalanceAmount(user, tournament.entryCurrencyType);
+        if (userBalance < tournament.entryCurrencyCost) {
+          return res.status(400).json({
+            message: `saldo insuficiente de ${tournament.entryCurrencyType}`
+          });
+        }
+
+        await UserModel.removeBalance(user.deviceId, tournament.entryCurrencyType, tournament.entryCurrencyCost);
       }
 
-      // A retry must not occupy two places, or charge twice while still queued
-      const alreadyQueued = TournamentXController.leaveQueue(tournamentId, user.stumbleId);
-
-      const queue = TournamentXController.queues.get(tournamentId);
-      let party = queue.find((p) => p.players.length < tournament.maxPlayers);
-      if (!party) {
-        party = {
-          partyId: `tournament-${tournament.id}-${crypto.randomBytes(4).toString("hex")}`,
-          players: [],
-          createdAt: Date.now()
-        };
-        queue.push(party);
-      }
-      party.players.push(user.stumbleId);
-
-      if (cost > 0 && !alreadyQueued) {
-        await UserModel.removeBalance(user.deviceId, tournament.entryCurrencyType, cost);
-      }
-
-      console.log(`[TOURX] ${user.username} -> ${party.partyId} (${party.players.length}/${tournament.maxPlayers})`);
-      return res.status(200).json({
-        entryToken: `tournament-${tournament.id}-${Date.now()}`,
-        MatchmakerTag: party.partyId,
-        requestId: user.stumbleId
+      tournament.players.push({
+        stumbleId: user.stumbleId,
+        userId: user.id,
+        username: user.username
       });
+
+      const entryToken = `tournament-${tournament.id}-${Date.now()}`;
+      const expiryDate = tournament.endTime.toISOString();
+
+      const maps = [];
+      const roundsQualified = [];
+
+      if (Array.isArray(tournament.rounds)) {
+        for (const round of tournament.rounds) {
+          if (Array.isArray(round.permittedLevels)) {
+            round.permittedLevels.forEach(lvl => maps.push({ id: lvl }));
+          }
+          if (round.maxPlayersToProgress) {
+            roundsQualified.push(round.maxPlayersToProgress);
+          }
+        }
+      }
+
+      if (!Array.isArray(tournament.partys)) {
+        tournament.partys = [];
+      }
+
+      const maxPlayers = tournament.maxPlayers || 2;
+      let partyId;
+      let MatchmakerTag;
+      let found = false;
+
+      for (const partyList of tournament.partys) {
+        for (const party of partyList) {
+          if (party.players.length < maxPlayers) {
+            party.players.push(user.stumbleId);
+            MatchmakerTag = party.partyId;
+            partyId = party.partyId;
+            found = true;
+            break;
+          }
+        }
+        if (found) break;
+      }
+
+      if (!found) {
+        const newParty = {
+          partyId: `tournament-${tournament.id}-${Math.floor(Math.random() * 9999)}`,
+          players: [user.stumbleId]
+        };
+        tournament.partys.push([newParty]);
+        MatchmakerTag = newParty.partyId;
+        partyId = newParty.partyId;
+      }
+
+      const response = {
+        entryToken,
+        MatchmakerTag,
+        requestId: user.stumbleId
+      };
+
+      console.log(`coloquei o ${user.username} na partida ${partyId} no torneio ${tournament.nameKey} com id ${tournament.id} e token ${entryToken}`);
+      res.status(200).json(response);
     } catch (err) {
       console.error("erro ao entrar no torneio:", err);
-      return res.status(500).json({ message: "erro interno do servidor" });
+      res.status(500).json({ message: "erro interno do servidor" });
     }
   }
 
@@ -4046,17 +4042,22 @@ colourData: {
       const tournamentId = parseInt(req.params.tournamentId);
       const tournament = TournamentXController.tournaments.find(t => t.id === tournamentId);
 
-      if (!user) return res.status(401).json({ message: "unauthorized" });
-      if (!tournament) return res.status(404).json({ message: "torneio nao encontrado" });
-
-      const wasQueued = TournamentXController.leaveQueue(tournamentId, user.stumbleId);
-      if (wasQueued && tournament.entryCurrencyCost > 0) {
-        await UserModel.addBalance(user.deviceId, tournament.entryCurrencyType, tournament.entryCurrencyCost);
+      if (!tournament) {
+        return res.status(404).json({ message: "torneio nao encontrado" });
       }
-      return res.status(200).json({ message: "saiu" });
+
+      const playerIndex = tournament.players.findIndex(p => p.stumbleId === user.stumbleId);
+      if (playerIndex !== -1) {
+        tournament.players.splice(playerIndex, 1);
+        if (tournament.entryCurrencyCost > 0) {
+          await UserModel.addBalance(user.deviceId, tournament.entryCurrencyType, tournament.entryCurrencyCost);
+        }
+      }
+
+      res.status(200).json({ message: "saiu" });
     } catch (err) {
-      console.error("erro ao sair do torneio:", err);
-      return res.status(500).json({ message: "erro interno do servidor" });
+      console.error("tournamentx", "erro ao sair do torneio:", err);
+      res.status(500).json({ message: "erro interno do servidor" });
     }
   }
 
@@ -4553,7 +4554,8 @@ class MatchmakingController {
       const version = user.version || '0';
       const platform = user.userProfile?.nativePlatformName || 'null';
       const skillTier = Math.floor((user.skillRating || 0) / 1000);
-      const region = user.region || "un";
+      const regionCodes = ['na', 'eu', 'as', 'sa', 'af', 'oc', 'ae'];
+      const region = regionCodes[Math.floor(Math.random() * regionCodes.length)];
 
       const matchmakingFilter = `${sharedType}_${version}_${platform}_${skillTier}_${region}`;
 
@@ -4641,4 +4643,3 @@ module.exports = {
   stripTrailingColorWhite,
   getBaseUsername
 };
-
