@@ -405,12 +405,24 @@ function getMaintenanceAllowedPlayerIds() {
   );
 }
 
+async function isMaintenanceLoginAllowed(deviceid) {
+  if (!isMaintenanceOn()) return true;
+  if (!deviceid) return false;
+
+  try {
+    const user = await UserModel.findByDeviceId(deviceid);
+    const playerId = String(user?.id || "").trim();
+    return Boolean(playerId && getMaintenanceAllowedPlayerIds().has(playerId));
+  } catch (e) {
+    console.warn("[MAINTENANCE] login ID lookup failed");
+    return false;
+  }
+}
+
 app.get("/api/maintenance", (req, res) => {
-  const playerId = String(req.query.playerId || "").trim();
-  const allowedIds = getMaintenanceAllowedPlayerIds();
   res.set("Cache-Control", "no-store");
   res.status(200).json({
-    maintenance: isMaintenanceOn() && !allowedIds.has(playerId),
+    maintenance: isMaintenanceOn(),
     message: process.env.MAINTENANCE_MESSAGE || "Servers are under maintenance."
   });
 });
@@ -954,6 +966,14 @@ app.post("/user/login", async (req, res, next) => {
         console.warn("[LOGIN] ban user check skipped:", banUserErr && banUserErr.message ? banUserErr.message : banUserErr);
       }
     }
+
+    if (!(await isMaintenanceLoginAllowed(deviceid))) {
+      return res.status(503).json({
+        error: "maintenance",
+        message: process.env.MAINTENANCE_MESSAGE || "Servers are under maintenance."
+      });
+    }
+
     return UserController.login(req, res, next);
   } catch (e) {
     console.error("[LOGIN] error", e && e.message ? e.message : e);
@@ -1231,6 +1251,14 @@ app.post("/api/v1/userLoginExternal", async (req, res, next) => {
         console.warn("[LOGIN_EXTERNAL] ban user check skipped:", banUserErr && banUserErr.message ? banUserErr.message : banUserErr);
       }
     }
+
+    if (!(await isMaintenanceLoginAllowed(deviceid))) {
+      return res.status(503).json({
+        error: "maintenance",
+        message: process.env.MAINTENANCE_MESSAGE || "Servers are under maintenance."
+      });
+    }
+
     return TournamentController.login(req, res, next);
   } catch (e) {
     console.error("[LOGIN_EXTERNAL] error", e);
