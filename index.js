@@ -246,7 +246,7 @@ function buildNameChangeEmbed(oldUser, newUser, newUsernameFallback) {
 
   const description = [
     "**Name**",
-    `> ${E.member}${oldName} âžœ ${newName}`,
+    `> ${E.member}${oldName} ➜ ${newName}`,
     `> ${E.id} **User ID**: ${playerId}`,
     "",
     `> ${E.TournamentMedal} **Tour Wins**: ${tourWins}`,
@@ -266,85 +266,6 @@ function buildNameChangeEmbed(oldUser, newUser, newUsernameFallback) {
 const app = express();
 const Title = "elle seven backend " + process.env.version;
 const PORT = process.env.PORT || 8080;
-
-function maintenanceEnabled() {
-  return String(process.env.MAINTENANCE_MODE || "false").trim().toLowerCase() === "true";
-}
-
-function maintenanceMessage() {
-  return process.env.MAINTENANCE_MESSAGE || "Servers are under maintenance.";
-}
-
-function maintenanceAllowedIdSet() {
-  return new Set(
-    String(process.env.MAINTENANCE_ALLOWED_PLAYER_IDS || "")
-      .split(",")
-      .map(value => value.trim().toLowerCase())
-      .filter(Boolean)
-  );
-}
-
-function normalizeMaintenanceId(value) {
-  if (value === undefined || value === null) return "";
-  return String(value).trim().toLowerCase();
-}
-
-function maintenanceRequestIds(req) {
-  const body = req.body && typeof req.body === "object" ? req.body : {};
-  const query = req.query && typeof req.query === "object" ? req.query : {};
-  const user = req.user && typeof req.user === "object" ? req.user : {};
-  const header = req.headers || {};
-
-  return [
-    body.PlayerId, body.PlayerID, body.playerId, body.playerID,
-    body.UserId, body.UserID, body.userId, body.userID,
-    body.StumbleId, body.stumbleId, body.LinkStumbleId, body.PreviousStumbleId,
-    body.DeviceId, body.deviceId, body.deviceid,
-    query.playerId, query.playerID, query.userId, query.stumbleId, query.id,
-    query.deviceId, query.deviceid,
-    header["x-player-id"], header["x-user-id"], header["x-stumble-id"], header["x-deviceid"],
-    req.params && req.params.id,
-    user.id, user.Id, user.userId, user.UserId,
-    user.stumbleId, user.StumbleId, user.deviceId, user.DeviceId
-  ].map(normalizeMaintenanceId).filter(Boolean);
-}
-
-function maintenanceAllowedByIds(ids) {
-  const allowed = maintenanceAllowedIdSet();
-  return ids.some(id => allowed.has(normalizeMaintenanceId(id)));
-}
-
-async function maintenanceAllowsRequest(req) {
-  if (!maintenanceEnabled()) return true;
-
-  const ids = maintenanceRequestIds(req);
-  if (maintenanceAllowedByIds(ids)) return true;
-
-  const deviceId = getDeviceIdFromReq(req) || normalizeMaintenanceId(req.query?.deviceId || req.query?.deviceid);
-  if (deviceId) {
-    try {
-      const user = await UserModel.findByDeviceId(deviceId);
-      if (user && maintenanceAllowedByIds([
-        user.id, user.Id, user.userId, user.UserId,
-        user.stumbleId, user.StumbleId, user.deviceId, user.DeviceId
-      ])) return true;
-    } catch (err) {
-      console.warn("[MAINTENANCE] player ID lookup failed:", err && err.message ? err.message : err);
-    }
-  }
-
-  return false;
-}
-
-function sendMaintenanceBlocked(res) {
-  res.set("Cache-Control", "no-store");
-  return res.status(503).json({
-    maintenance: true,
-    Maintenance: true,
-    error: "MAINTENANCE",
-    message: maintenanceMessage()
-  });
-}
 
 // Unity tratta 304 come errore HTTP — niente ETag / conditional GET
 app.set("etag", false);
@@ -381,7 +302,8 @@ app.use(express.text({ type: "text/plain", limit: "2mb" }));
 // Anti-spoof: drop client Username/Nickname body fields (Mongo is source of truth)
 app.use((req, res, next) => {
   const pathname = String(req.path || "").replace(/\/+$/, "").toLowerCase();
-  if (pathname === "/user/update") return next();
+  // updateusername needs the typed name; it is validated in UserController
+  if (pathname === "/user/update" || pathname === "/user/updateusername") return next();
   return stripClientUsername(req, res, next);
 });
 
@@ -470,15 +392,26 @@ app.get("/", (req, res) => {
 // The launcher/client calls these before /user/login. Without them the
 // catch-all returned {} and the client stayed forever on the loading screen.
 // ================================
-app.get("/api/maintenance", async (req, res) => {
+function isMaintenanceOn() {
+  return String(process.env.MAINTENANCE_MODE || "false").trim().toLowerCase() === "true";
+}
+
+function getMaintenanceAllowedPlayerIds() {
+  return new Set(
+    String(process.env.MAINTENANCE_ALLOWED_PLAYER_IDS || "")
+      .split(",")
+      .map(id => id.trim())
+      .filter(Boolean)
+  );
+}
+
+app.get("/api/maintenance", (req, res) => {
+  const playerId = String(req.query.playerId || "").trim();
+  const allowedIds = getMaintenanceAllowedPlayerIds();
   res.set("Cache-Control", "no-store");
-  let allowed = false;
-  try {
-    allowed = await maintenanceAllowsRequest(req);
-  } catch {}
   res.status(200).json({
-    maintenance: maintenanceEnabled() && !allowed,
-    message: maintenanceMessage()
+    maintenance: isMaintenanceOn() && !allowedIds.has(playerId),
+    message: process.env.MAINTENANCE_MESSAGE || "Servers are under maintenance."
   });
 });
 
@@ -488,12 +421,95 @@ app.get("/api/update-required", (req, res) => {
   const requiredVersion = normalize(process.env.REQUIRED_VERSION);
   res.set("Cache-Control", "no-store");
   res.status(200).json({
-    updateRequired: Boolean(requiredVersion && clientVersion && clientVersion !== requiredVersion),
+    // Off during maintenance, so the two popups don't stack
+    updateRequired:
+      !isMaintenanceOn() &&
+      Boolean(requiredVersion && clientVersion && clientVersion !== requiredVersion),
     clientVersion,
     requiredVersion,
     message: process.env.UPDATE_REQUIRED_MESSAGE || "A new version is required."
   });
 });
+
+// ================================
+// BAN SYSTEM (reason and date are stored in MongoDB)
+// ================================
+app.get("/ban-status/:id", async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  try {
+    const id = String(req.params.id || "").trim();
+    let ban = await getBanByDeviceId(id);
+    if (!ban) {
+      const user = await UserModel.findByDeviceId(id);
+      if (user && user.isBanned === true) ban = user;
+    }
+    if (!ban) return res.json({ isBanned: false });
+    return res.json({
+      isBanned: true,
+      banReason: ban.banReason || "Banned",
+      bannedAt: ban.bannedAtUtc || null
+    });
+  } catch (err) {
+    console.warn("[BAN-STATUS]", err && err.message ? err.message : err);
+    return res.json({ isBanned: false });
+  }
+});
+
+function isAdmin(req) {
+  const key = process.env.ADMIN_KEY || "";
+  return Boolean(key) && req.headers["x-admin-key"] === key;
+}
+
+async function setBan(req, res, banned) {
+  if (!isAdmin(req)) return res.status(403).json({ message: "Forbidden" });
+  try {
+    const stumbleId = String(req.body?.stumbleId || "").trim();
+    const deviceId = String(req.body?.deviceId || "").trim();
+    if (!stumbleId && !deviceId) {
+      return res.status(400).json({ message: "stumbleId or deviceId required" });
+    }
+
+    const user = stumbleId
+      ? await UserModel.findByStumbleId(stumbleId)
+      : await UserModel.findByDeviceId(deviceId);
+    if (stumbleId && !user) return res.status(404).json({ message: "Player not found" });
+
+    const ids = [...new Set(
+      [deviceId, user?.deviceId, ...(user?.alternateDeviceIds || [])].filter(Boolean)
+    )];
+    const bans = await bansCol();
+    const users = await usersCol();
+    if (!bans || !users) return res.status(503).json({ message: "Database offline" });
+
+    const reason = String(req.body?.reason || "").trim() || "Banned";
+    const bannedAtUtc = new Date().toISOString();
+
+    if (banned) {
+      for (const id of ids) {
+        const written = await banByDeviceId(id, reason);
+        if (!written) return res.status(503).json({ message: "Ban write failed" });
+      }
+    } else {
+      await bans.deleteMany({ deviceid: { $in: ids } });
+    }
+
+    if (user) {
+      await users.updateOne(
+        { stumbleId: user.stumbleId },
+        banned
+          ? { $set: { isBanned: true, banReason: reason, bannedAtUtc } }
+          : { $set: { isBanned: false, banReason: "", bannedAtUtc: null } }
+      );
+    }
+    return res.json({ ok: true, banned, devices: ids.length });
+  } catch (err) {
+    console.error("[ADMIN-BAN]", err);
+    return res.status(503).json({ message: "Ban operation failed" });
+  }
+}
+
+app.post("/admin/ban", (req, res) => setBan(req, res, true));
+app.post("/admin/unban", (req, res) => setBan(req, res, false));
 
 app.post("/auth", (req, res) => {
   try {
@@ -633,13 +649,7 @@ async function getBanByDeviceId(deviceid) {
   }
 }
 
-function resolveBanDate(value) {
-  if (value == null || String(value).trim() === "") return new Date().toISOString();
-  const parsed = new Date(value);
-  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
-}
-
-async function banByDeviceId(deviceid, reason, bannedAtUtc) {
+async function banByDeviceId(deviceid, reason) {
   try {
     const col = await bansCol();
     if (!col) {
@@ -653,7 +663,7 @@ async function banByDeviceId(deviceid, reason, bannedAtUtc) {
           deviceid,
           isBanned: true,
           banReason: reason || "cheat_detected",
-          bannedAtUtc
+          bannedAtUtc: new Date().toISOString()
         }
       },
       { upsert: true }
@@ -819,24 +829,8 @@ class EventsWonController {
 }
 
 app.use((req, res, next) => {
-  if (authExclusions.includes(req.path) || req.path.startsWith("/ban-status/")) return next();
+  if (authExclusions.includes(req.path)) return next();
   return authenticate(req, res, next);
-});
-
-app.use(async (req, res, next) => {
-  if (!maintenanceEnabled()) return next();
-
-  // Photon validates the signed token in BackendUtils.VerifyPhoton, where its
-  // player ID is available. Other routes can be checked here.
-  if (req.path === "/photon/auth" || req.path === "/photon/auth/") return next();
-
-  try {
-    if (await maintenanceAllowsRequest(req)) return next();
-  } catch (err) {
-    console.warn("[MAINTENANCE] allowlist check failed:", err && err.message ? err.message : err);
-  }
-
-  return sendMaintenanceBlocked(res);
 });
 
 app.use((req, res, next) => {
@@ -863,7 +857,6 @@ app.use((req, res, next) => {
     p.includes("xp-road");
   if (!watch) return next();
   const t0 = Date.now();
-  const chunks = [];
   const originalJson = res.json.bind(res);
   res.json = function (data) {
     try {
@@ -881,6 +874,23 @@ app.use((req, res, next) => {
     `[LOBBY-HTTP] ${req.method} ${req.originalUrl || p} headers.auth=${req.headers.authorization ? "yes" : "no"} body=${JSON.stringify(req.body || {}).slice(0, 200)}`
   );
   next();
+});
+
+// Must stay above the lobby routes, so this handler saves the name
+app.post("/user/updateusername", async (req, res, next) => {
+  const oldUser = await getUserForNameChangeReq(req);
+  const newUsernameFromReq = safeStr(req.body?.username ?? req.body?.newUsername ?? req.body?.name, "");
+
+  res.once("finish", async () => {
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      const newUser = await getUserForNameChangeReq(req);
+      const embed = buildNameChangeEmbed(oldUser, newUser, newUsernameFromReq);
+      logUser("Username cambiato.");
+      await sendNamesEmbed(embed);
+    }
+  });
+
+  return UserController.updateUsername(req, res, next);
 });
 
 // Fix lobby: montati PRIMA delle route legacy (Express = first match wins)
@@ -920,58 +930,30 @@ app.get("/photon/auth/recent", getPhotonAuthRecent);
 app.get("/onlinecheck", OnlineCheck);
 app.get(["/matchmaking/filter", "/matchmaking/filter/"], MatchmakingController.getMatchmakingFilter);
 
-app.get("/ban-status/:id", async (req, res) => {
-  try {
-    const deviceid = String(req.params.id || "").trim();
-    if (!deviceid) return res.json({ isBanned: false, IsBanned: false });
-
-    const idCandidates = [...new Set([
-      deviceid,
-      deviceid.toLowerCase(),
-      deviceid.toUpperCase(),
-      deviceid.replace(/-/g, "")
-    ])];
-
-    const banCol = await bansCol();
-    const separateBan = banCol
-      ? await banCol.findOne(
-          { deviceid: { $in: idCandidates }, isBanned: true },
-          { projection: { _id: 0, deviceid: 1, banReason: 1, bannedAtUtc: 1 } }
-        )
-      : null;
-    if (separateBan) {
-      const reason = separateBan.banReason || "Banned";
-      const date = separateBan.bannedAtUtc || null;
-      return res.json({ isBanned: true, IsBanned: true, banReason: reason, BannedReason: reason, bannedAtUtc: date, BannedAt: date });
-    }
-
-    const userCol = await usersCol();
-    const user = userCol
-      ? await userCol.findOne(
-          {
-            $or: [
-              { deviceId: { $in: idCandidates } },
-              { deviceid: { $in: idCandidates } },
-              { alternateDeviceIds: { $in: idCandidates } }
-            ],
-            isBanned: true
-          },
-          { projection: { _id: 0, banReason: 1, bannedAtUtc: 1 } }
-        )
-      : null;
-    if (!user) return res.json({ isBanned: false, IsBanned: false });
-
-    const reason = user.banReason || "Banned";
-    const date = user.bannedAtUtc || null;
-    return res.json({ isBanned: true, IsBanned: true, banReason: reason, BannedReason: reason, bannedAtUtc: date, BannedAt: date });
-  } catch (err) {
-    console.warn("[BAN] status lookup failed:", err && err.message ? err.message : err);
-    return res.status(200).json({ isBanned: false, IsBanned: false });
-  }
-});
-
 app.post("/user/login", async (req, res, next) => {
   try {
+    const deviceid = getDeviceIdFromReq(req);
+    if (deviceid) {
+      try {
+        const ban = await getBanByDeviceId(deviceid);
+        if (ban) {
+          console.warn("[LOGIN] rejected: device ID matched the separate bans collection");
+          return res.status(403).json(bannedPayload(ban.banReason));
+        }
+      } catch (banErr) {
+        console.warn("[LOGIN] ban check skipped:", banErr && banErr.message ? banErr.message : banErr);
+      }
+
+      try {
+        const user = await UserModel.findByDeviceId(deviceid);
+        if (user && user.isBanned === true) {
+          console.warn("[LOGIN] rejected: existing Users record has isBanned=true");
+          return res.status(403).json(bannedPayload(user.banReason));
+        }
+      } catch (banUserErr) {
+        console.warn("[LOGIN] ban user check skipped:", banUserErr && banUserErr.message ? banUserErr.message : banUserErr);
+      }
+    }
     return UserController.login(req, res, next);
   } catch (e) {
     console.error("[LOGIN] error", e && e.message ? e.message : e);
@@ -1072,22 +1054,6 @@ app.get("/user/age", async (req, res) => {
   } catch (err) {
     res.status(200).json({ age: 18, Age: 18 });
   }
-});
-
-app.post("/user/updateusername", async (req, res, next) => {
-  const oldUser = await getUserForNameChangeReq(req);
-  const newUsernameFromReq = safeStr(req.body?.username ?? req.body?.newUsername ?? req.body?.name, "");
-
-  res.once("finish", async () => {
-    if (res.statusCode >= 200 && res.statusCode < 300) {
-      const newUser = await getUserForNameChangeReq(req);
-      const embed = buildNameChangeEmbed(oldUser, newUser, newUsernameFromReq);
-      logUser("Username cambiato.");
-      await sendNamesEmbed(embed);
-    }
-  });
-
-  return UserController.updateUsername(req, res, next);
 });
 
 app.get("/user/deleteaccount", UserController.deleteAccount);
@@ -1250,6 +1216,21 @@ app.post("/user/setadminusername", async (req, res) => {
 
 app.post("/api/v1/userLoginExternal", async (req, res, next) => {
   try {
+    const deviceid = getDeviceIdFromReq(req);
+    if (deviceid) {
+      const ban = await getBanByDeviceId(deviceid);
+      if (ban) return res.status(403).json(bannedPayload(ban.banReason));
+
+      try {
+        const user = await UserModel.findByDeviceId(deviceid);
+        if (user && user.isBanned === true) {
+          console.warn("[LOGIN] rejected: existing Users record has isBanned=true");
+          return res.status(403).json(bannedPayload(user.banReason));
+        }
+      } catch (banUserErr) {
+        console.warn("[LOGIN_EXTERNAL] ban user check skipped:", banUserErr && banUserErr.message ? banUserErr.message : banUserErr);
+      }
+    }
     return TournamentController.login(req, res, next);
   } catch (e) {
     console.error("[LOGIN_EXTERNAL] error", e);
@@ -1273,15 +1254,15 @@ app.get("/leaderboard/age", async (req, res) => {
 
     const docs = await col
       .find(filter)
-      .project({ id: 1, deviceId: 1, deviceid: 1, username: 1, age: 1 })
+      .project({ id: 1, username: 1, age: 1 })
       .sort({ age: -1 })
       .limit(limit)
       .toArray();
 
+    // deviceId is deliberately not returned: login trusts it
     res.json(
       docs.map(u => ({
         id: String(u.id ?? ""),
-        deviceId: u.deviceId ?? u.deviceid ?? "",
         username: u.username ?? "",
         age: typeof u.age === "number" ? u.age : 0
       }))
@@ -1298,12 +1279,10 @@ app.post("/user/cheat", async (req, res) => {
     const reason = (req.body?.reason || "").toString().trim() || "cheat_detected";
     const deviceid = (req.body?.deviceid || req.body?.deviceId || "").toString().trim();
     if (!deviceid) return res.status(400).json({ ok: false, error: "missing_deviceid" });
-    const bannedAtUtc = resolveBanDate(req.body?.bannedAtUtc ?? req.body?.bannedAt ?? req.body?.date);
-    if (!bannedAtUtc) return res.status(400).json({ ok: false, error: "invalid_ban_date" });
 
     const u0 = await getUserForLogByDeviceId(deviceid);
 
-    await banByDeviceId(deviceid, reason, bannedAtUtc);
+    await banByDeviceId(deviceid, reason);
 
     const col = await usersCol();
     if (col) {
@@ -1313,7 +1292,7 @@ app.post("/user/cheat", async (req, res) => {
           $set: {
             isBanned: true,
             banReason: reason,
-            bannedAtUtc
+            bannedAtUtc: new Date().toISOString()
           }
         }
       );
@@ -1373,17 +1352,3 @@ app.listen(PORT, "0.0.0.0", () => {
     console.error("[BOOT] ensureMongo:", err && err.message ? err.message : err);
   });
 });
-
-function mapLeaderboardRow(u) {
-  const v = Number(u?.age ?? u?.crowns ?? u?.score ?? u?.value ?? 0) || 0;
-  return { ...u, age: v, crowns: v, score: v, value: v };
-}
-
-function filterNonZero(list) {
-  return list.filter(u => (Number(u?.age ?? u?.crowns ?? u?.score ?? u?.value ?? 0) || 0) > 0);
-}
-
-
-
-
-
